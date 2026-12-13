@@ -750,6 +750,21 @@ class NewVersionTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.run_quiet(self.nv.metadata)
 
+    def test_store_urls_are_read_per_locale(self):
+        self.write("en-GB", release_notes="x", name="N", support_url="https://s.example/",
+                   marketing_url="https://m.example/", privacy_url="https://p.example/privacy.html")
+        meta = self.nv.metadata()["en-GB"]
+        self.assertEqual((meta["supportUrl"], meta["marketingUrl"], meta["privacyPolicyUrl"]),
+                         ("https://s.example/", "https://m.example/", "https://p.example/privacy.html"))
+
+    def test_a_new_locale_gets_its_privacy_url_with_the_name(self):
+        self.fake_asc({"cs": {"name": "Lístkomat"}})
+        info_id, existing = self.nv.editable_app_info(False)
+        meta = {"en-GB": {"name": "N", "privacyPolicyUrl": "https://p.example/privacy.html", "whatsNew": "y"}}
+        self.run_quiet_ret(self.nv.create_product_page_locales, info_id, existing, meta, False)
+        self.assertEqual(self.writes()[0][2]["data"]["attributes"],
+                         {"locale": "en-GB", "name": "N", "privacyPolicyUrl": "https://p.example/privacy.html"})
+
     def test_a_locale_missing_on_the_appinfo_is_created_with_name_and_subtitle(self):
         self.fake_asc({"cs": {"name": "Lístkomat", "subtitle": "SMS jízdenky bez registrace"}})
         info_id, existing = self.nv.editable_app_info(False)

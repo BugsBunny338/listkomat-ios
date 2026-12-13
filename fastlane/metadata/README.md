@@ -20,7 +20,10 @@ ever uploaded.
 | `release_notes.txt` | What's New | per version |
 | `description.txt` | Description | per version |
 | `keywords.txt` | Keywords | per version |
+| `support_url.txt` | Support URL (required) | per version |
+| `marketing_url.txt` | Marketing URL | per version |
 | `name.txt` | Name (≤ 30) | product page |
+| `privacy_url.txt` | Privacy Policy URL (required) | product page |
 | `subtitle.txt` | Subtitle | product page |
 
 Name and subtitle are product-page copy and only editable **between** submissions —

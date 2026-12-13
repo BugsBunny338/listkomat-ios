@@ -34,8 +34,11 @@ WHAT IT DOES
       release_notes.txt -> whatsNew     ) per-version, on appStoreVersionLocalizations
       description.txt   -> description  )
       keywords.txt      -> keywords     )
+      support_url.txt   -> supportUrl   ) per-version too (required on every locale)
+      marketing_url.txt -> marketingUrl )
       name.txt          -> name         ) product page, on appInfoLocalizations
       subtitle.txt      -> subtitle     )
+      privacy_url.txt   -> privacyPolicyUrl (required on every locale)
 
   A new version inherits its localizations from the previous one, so this is
   normally a PATCH; a locale ASC does not have yet is POSTed — on the appInfo
@@ -90,9 +93,12 @@ SAFE_TO_EDIT = {"PREPARE_FOR_SUBMISSION", "REJECTED", "DEVELOPER_REJECTED",
 # Per-version copy: lives on appStoreVersionLocalizations, changes per release.
 VERSION_FIELDS = {"whatsNew": "release_notes",
                   "description": "description",
-                  "keywords": "keywords"}
+                  "keywords": "keywords",
+                  "supportUrl": "support_url",          # required by review on every locale
+                  "marketingUrl": "marketing_url"}
 # Product-page copy: lives on appInfoLocalizations, independent of any version.
-APP_INFO_FIELDS = {"name": "name", "subtitle": "subtitle"}
+APP_INFO_FIELDS = {"name": "name", "subtitle": "subtitle",
+                   "privacyPolicyUrl": "privacy_url"}     # required by review on every locale
 # ASC rejects over-long values with a generic 409, so check locally first.
 LIMITS = {"name": 30, "subtitle": 30, "keywords": 100, "description": 4000, "whatsNew": 4000}
 
