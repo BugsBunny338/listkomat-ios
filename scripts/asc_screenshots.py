@@ -12,7 +12,8 @@ Usage:
 The slot is ASC's 6.7"/6.9" iPhone set (display type APP_IPHONE_67, the one 2.7
 used): 1290×2796 or 1320×2868 portrait, PNG without alpha. en-GB has no folder of its
 own: it gets the en-US screenshots (LOCALE_FOLDERS). Every file is
-checked, and every locale must exist on the version, before any write. A locale
+checked, every locale folder must hold the same file names, and every locale must exist on the
+version, before any write. A locale
 whose screenshots already match the repo (same MD5s in the same order, all
 processed) is left alone, so a re-run is a no-op; a matching set that is still
 processing is waited on. Otherwise its set is emptied and the files are
@@ -83,6 +84,12 @@ def repo_sets():
         sets[locale] = rows
     if not sets:
         asc.die(f"no screenshots under {SHOTS}")
+    names = {locale: [n for n, _, _ in rows] for locale, rows in sets.items()}
+    first = next(iter(names))
+    for locale, files in names.items():
+        if files != names[first]:
+            asc.die(f"{locale} has {', '.join(files)} but {first} has {', '.join(names[first])}: "
+                    "every locale carries the same shots, in the same order")
     for locale, folder in LOCALE_FOLDERS.items():
         if folder in sets and locale not in sets:
             sets[locale] = sets[folder]

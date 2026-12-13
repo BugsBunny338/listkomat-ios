@@ -659,7 +659,7 @@ class NewVersionTests(unittest.TestCase):
             fn(*args)
         return out.getvalue()
 
-    def fake_asc(self, app_info_locales):
+    def fake_asc(self, app_info_locales, patch_status=200, version_locales=("cs",)):
         """One editable appInfo holding `app_info_locales` ({locale: attributes})."""
         def call(method, path, body=None):
             self.calls.append((method, path, body))
@@ -669,10 +669,23 @@ class NewVersionTests(unittest.TestCase):
             if method == "GET" and path.startswith("/v1/appInfos/next/appInfoLocalizations"):
                 return 200, {"data": [{"id": f"ail-{loc}", "attributes": {"locale": loc, **attrs}}
                                       for loc, attrs in app_info_locales.items()]}
+            if method == "GET" and "/appStoreVersionLocalizations" in path:
+                return 200, {"data": [{"id": f"avl-{loc}", "attributes": {"locale": loc}}
+                                      for loc in version_locales]}
+            if method == "PATCH" and path.startswith("/v1/appInfoLocalizations/"):
+                return patch_status, {"errors": [{"detail": "name taken"}]} if patch_status >= 400 else {}
             if method in ("PATCH", "POST"):
-                return 200, {"data": {"id": "new"}}
+                return 201, {"data": {"id": "new"}}
             raise AssertionError(f"unexpected call {method} {path}")
         self.nv.asc.call = call
+
+    def writes(self):
+        return [(m, p, b) for m, p, b in self.calls if m in ("PATCH", "POST")]
+
+    META = {"cs": {"name": "Lístkomat: SMS jízdenky MHD", "subtitle": "Lístek bez registrace, offline",
+                   "whatsNew": "x"},
+            "en-GB": {"name": "Lístkomat: SMS transit tickets", "subtitle": "Prague, Brno & more, no signup",
+                      "whatsNew": "y"}}
 
     def test_name_is_read_and_capped_at_30(self):
         self.write("cs", release_notes="x", name="Lístkomat: SMS jízdenky MHD")
@@ -683,40 +696,109 @@ class NewVersionTests(unittest.TestCase):
 
     def test_a_locale_missing_on_the_appinfo_is_created_with_name_and_subtitle(self):
         self.fake_asc({"cs": {"name": "Lístkomat", "subtitle": "SMS jízdenky bez registrace"}})
-        meta = {"cs": {"name": "Lístkomat: SMS jízdenky MHD", "subtitle": "Lístek bez registrace, offline"},
-                "en-GB": {"name": "Lístkomat: SMS transit tickets", "subtitle": "Prague, Brno & more, no signup"}}
-        self.run_quiet(self.nv.set_app_info_copy, meta, False, False)
-        writes = [(m, p, b) for m, p, b in self.calls if m in ("PATCH", "POST")]
-        self.assertEqual(writes[0][0:2], ("PATCH", "/v1/appInfoLocalizations/ail-cs"))
-        self.assertEqual(writes[0][2]["data"]["attributes"],
-                         {"name": "Lístkomat: SMS jízdenky MHD", "subtitle": "Lístek bez registrace, offline"})
-        method, path, body = writes[1]
+        info_id, existing = self.nv.editable_app_info(False)
+        on_page = self.run_quiet_ret(self.nv.create_product_page_locales, info_id, existing, self.META, False)
+        self.assertEqual(on_page, {"cs", "en-GB"})
+        method, path, body = self.writes()[0]
         self.assertEqual((method, path), ("POST", "/v1/appInfoLocalizations"))
         self.assertEqual(body["data"]["attributes"], {"locale": "en-GB", "name": "Lístkomat: SMS transit tickets",
                                                       "subtitle": "Prague, Brno & more, no signup"})
         self.assertEqual(body["data"]["relationships"]["appInfo"]["data"], {"type": "appInfos", "id": "next"})
+        self.assertEqual(len(self.writes()), 1)   # cs is phase 3's business
+
+    def test_existing_locales_get_their_name_and_subtitle_in_phase_three(self):
+        self.fake_asc({"cs": {"name": "Lístkomat", "subtitle": "SMS jízdenky bez registrace"}})
+        _, existing = self.nv.editable_app_info(False)
+        refused = self.run_quiet_ret(self.nv.set_product_page_copy, existing, self.META, False)
+        self.assertEqual(refused, [])
+        self.assertEqual(self.writes()[0][0:2], ("PATCH", "/v1/appInfoLocalizations/ail-cs"))
+        self.assertEqual(self.writes()[0][2]["data"]["attributes"],
+                         {"name": "Lístkomat: SMS jízdenky MHD", "subtitle": "Lístek bez registrace, offline"})
+
+    def test_a_refused_name_only_warns(self):
+        self.fake_asc({"cs": {"name": "Lístkomat"}}, patch_status=409)
+        _, existing = self.nv.editable_app_info(False)
+        refused = self.run_quiet_ret(self.nv.set_product_page_copy, existing, self.META, False)
+        self.assertEqual(refused, ["cs"])
 
     def test_a_new_locale_without_a_name_stops(self):
         self.fake_asc({"cs": {"name": "Lístkomat"}})
+        info_id, existing = self.nv.editable_app_info(False)
         with self.assertRaises(SystemExit):
-            self.run_quiet(self.nv.set_app_info_copy, {"en-GB": {"subtitle": "x"}}, False, False)
-        self.assertFalse([c for c in self.calls if c[0] == "POST"])
+            self.run_quiet(self.nv.create_product_page_locales, info_id, existing, {"en-GB": {"subtitle": "x"}}, False)
+        self.assertFalse(self.writes())
 
     def test_a_dry_run_writes_nothing(self):
         self.fake_asc({"cs": {"name": "Lístkomat"}})
-        self.run_quiet(self.nv.set_app_info_copy, {"cs": {"name": "New"}, "en-GB": {"name": "New"}}, True, False)
-        self.assertFalse([c for c in self.calls if c[0] in ("PATCH", "POST")])
+        info_id, existing = self.nv.editable_app_info(False)
+        meta = {"cs": {"name": "New", "whatsNew": "x"}, "en-GB": {"name": "New", "whatsNew": "y"}}
+        on_page = self.run_quiet_ret(self.nv.create_product_page_locales, info_id, existing, meta, True)
+        self.run_quiet(self.nv.set_version_copy, "v", meta, True, on_page)
+        self.run_quiet(self.nv.set_product_page_copy, existing, meta, True)
+        self.assertFalse(self.writes())
 
-    def test_product_page_copy_goes_before_the_version_copy(self):
+    def test_the_version_never_gets_a_locale_the_product_page_lacks(self):
+        self.fake_asc({"cs": {"name": "Lístkomat"}})
+        self.run_quiet(self.nv.set_version_copy, "v", self.META, False, None)        # nothing editable (--force)
+        self.run_quiet(self.nv.set_version_copy, "v", self.META, False, {"cs"})      # en-GB not on the page
+        self.assertFalse([w for w in self.writes() if w[0] == "POST"])
+        self.calls.clear()
+        self.run_quiet(self.nv.set_version_copy, "v", self.META, False, {"cs", "en-GB"})
+        posts = [w for w in self.writes() if w[0] == "POST"]
+        self.assertEqual([p[2]["data"]["attributes"]["locale"] for p in posts], ["en-GB"])
+
+    def test_phases_run_create_then_version_then_product_page(self):
         order = []
-        self.nv.set_app_info_copy = lambda *a: order.append("app_info")
+        self.nv.editable_app_info = lambda force: ("next", {})
+        self.nv.create_product_page_locales = lambda *a: order.append("create") or {"cs"}
         self.nv.set_version_copy = lambda *a: order.append("version")
+        self.nv.set_product_page_copy = lambda *a: order.append("product_page") or ["cs"]
         self.nv.find_version = lambda v: {"id": "v", "attributes": {"appStoreState": "PREPARE_FOR_SUBMISSION"}}
         self.nv.marketing_version = lambda: "2.8"
         self.nv.metadata = lambda: {"cs": {"whatsNew": "x"}}
         with mock.patch.object(sys, "argv", ["asc_new_version.py"]):
-            self.run_quiet(self.nv.main)
-        self.assertEqual(order, ["app_info", "version"])
+            out = self.run_quiet(self.nv.main)          # a refused product page doesn't exit
+        self.assertEqual(order, ["create", "version", "product_page"])
+        self.assertIn("NOT updated for cs", out)
+
+    def run_quiet_ret(self, fn, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            return fn(*args)
+
+class ScreenshotSetTests(unittest.TestCase):
+    """asc_screenshots.repo_sets: every locale must carry the same shots (cs and en tell one story)."""
+
+    def setUp(self):
+        self.sh = load("asc_screenshots")
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.sh.SHOTS = self.tmp
+
+    def png(self, locale, name):
+        import struct, zlib
+        d = os.path.join(self.tmp, locale)
+        os.makedirs(d, exist_ok=True)
+        ihdr = struct.pack(">IIBBBBB", 1290, 2796, 8, 2, 0, 0, 0)
+        chunk = lambda t, b: struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b))
+        with open(os.path.join(d, name), "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IEND", b""))
+
+    def test_matching_sets_pass_and_en_gb_shares_en_us(self):
+        for loc in ("cs", "en-US"):
+            for n in ("01-a.png", "02-b.png"):
+                self.png(loc, n)
+        sets = self.sh.repo_sets()
+        self.assertEqual(sorted(sets), ["cs", "en-GB", "en-US"])
+        self.assertEqual([r[0] for r in sets["en-GB"]], ["01-a.png", "02-b.png"])
+
+    def test_a_locale_missing_a_shot_is_refused(self):
+        for n in ("01-a.png", "02-b.png"):
+            self.png("cs", n)
+        self.png("en-US", "01-a.png")
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.sh.repo_sets()
 
 
 if __name__ == "__main__":

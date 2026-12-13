@@ -39,7 +39,8 @@ WHAT IT DOES
 
   A new version inherits its localizations from the previous one, so this is
   normally a PATCH; a locale ASC does not have yet is POSTed — on the appInfo
-  first (it needs name.txt), then on the version. Only fields that
+  first (it needs name.txt), then on the version; name/subtitle changes go last
+  and only warn when ASC refuses them. Only fields that
   actually differ are sent, so a re-run prints "already current" and does
   nothing. Length limits are checked locally, because ASC answers an over-long
   value with a generic 409.
@@ -174,8 +175,13 @@ def _changed(current, wanted):
     return {k: v for k, v in wanted.items() if (current.get(k) or "").strip() != v}
 
 
-def set_version_copy(ver_id, meta, dry):
-    """What's New, description and keywords — the per-version copy."""
+def set_version_copy(ver_id, meta, dry, on_page):
+    """What's New, description and keywords — the per-version copy.
+
+    A locale the version lacks is only created when the product page already
+    has it (`on_page`, from create_product_page_locales; None = no editable
+    appInfo): a version locale without a name fails the submission later.
+    """
     fields = ",".join(["locale"] + list(VERSION_FIELDS))
     s, r = asc.call("GET", f"/v1/appStoreVersions/{ver_id}/appStoreVersionLocalizations"
                            f"?limit=50&fields[appStoreVersionLocalizations]={fields}")
@@ -198,6 +204,10 @@ def set_version_copy(ver_id, meta, dry):
                             {"data": {"type": "appStoreVersionLocalizations", "id": loc_id,
                                       "attributes": delta}})
         else:
+            if on_page is None or locale not in on_page:
+                print(f"!! {locale}: not on the product page yet — not adding it to the version;")
+                print("      re-run when an appInfo is editable (between submissions).")
+                continue
             print(f"-> {locale}: creating localization with {', '.join(wanted)}")
             if dry:
                 continue
@@ -211,24 +221,17 @@ def set_version_copy(ver_id, meta, dry):
         print("   ok")
 
 
-def set_app_info_copy(meta, dry, force):
-    """Name + subtitle — product-page copy, which hangs off appInfo, not the version.
+def _app_info_wanted(meta):
+    return {loc: {k: v for k, v in f.items() if k in APP_INFO_FIELDS} for loc, f in meta.items()}
 
-    A locale the appInfo lacks is created here (ASC requires its name), which is
-    why this runs before set_version_copy: a new language exists on the product
-    page before its per-version copy is added.
+
+def editable_app_info(force):
+    """(appInfo id, {locale: (localization id, attributes)}), or (None, None) when nothing is editable.
 
     An app carries several appInfos at once: the live one (READY_FOR_SALE) plus
     one per in-flight submission. Only an editable one may be written, so while
-    a release sits in review there is nothing to write and this is skipped
-    rather than failed — the version copy above is the release-blocking part.
+    a release sits in review the product page is skipped, not failed.
     """
-    wanted_by_locale = {loc: {k: v for k, v in f.items() if k in APP_INFO_FIELDS}
-                        for loc, f in meta.items()}
-    wanted_by_locale = {k: v for k, v in wanted_by_locale.items() if v}
-    if not wanted_by_locale:
-        return
-
     s, r = asc.call("GET", f"/v1/apps/{asc.APP_ID}/appInfos?limit=10")
     if s != 200:
         asc.die("could not list appInfos", r)
@@ -241,31 +244,53 @@ def set_app_info_copy(meta, dry, force):
         if not force:
             print("      product-page copy is only editable between submissions;")
             print("      re-run after this release is approved.")
-        return
+        return None, None
     info_id = editable[0]["id"]
-
     fields = ",".join(["locale"] + list(APP_INFO_FIELDS))
     s, r = asc.call("GET", f"/v1/appInfos/{info_id}/appInfoLocalizations"
                            f"?limit=50&fields[appInfoLocalizations]={fields}")
     if s != 200:
         asc.die("could not list appInfo localizations", r)
-    existing = {d["attributes"]["locale"]: (d["id"], d["attributes"]) for d in r.get("data", [])}
+    return info_id, {d["attributes"]["locale"]: (d["id"], d["attributes"]) for d in r.get("data", [])}
 
-    for locale, wanted in wanted_by_locale.items():
-        if locale not in existing:
-            if "name" not in wanted:
-                asc.die(f"{locale} is new on appInfo {info_id}: add fastlane/metadata/{locale}/name.txt")
-            print(f"-> {locale}: creating product-page localization with {', '.join(wanted)}")
-            if dry:
-                continue
-            s, r = asc.call("POST", "/v1/appInfoLocalizations",
-                            {"data": {"type": "appInfoLocalizations",
-                                      "attributes": {"locale": locale, **wanted},
-                                      "relationships": {"appInfo": {"data": {
-                                          "type": "appInfos", "id": info_id}}}}})
-            if s not in (200, 201):
-                asc.die(f"failed to create product-page copy for {locale}", r)
-            print("   ok")
+
+def create_product_page_locales(info_id, existing, meta, dry):
+    """Phase 1: add the locales the product page lacks (ASC requires a name). -> locales on the page.
+
+    Runs before set_version_copy, so a new language exists on the product page
+    before its per-version copy is added. A failure here is fatal: half a locale
+    fails the submission.
+    """
+    on_page = set(existing)
+    for locale, wanted in _app_info_wanted(meta).items():
+        if locale in existing:
+            continue
+        if "name" not in wanted:
+            asc.die(f"{locale} is new on appInfo {info_id}: add fastlane/metadata/{locale}/name.txt")
+        print(f"-> {locale}: creating product-page localization with {', '.join(wanted)}")
+        on_page.add(locale)
+        if dry:
+            continue
+        s, r = asc.call("POST", "/v1/appInfoLocalizations",
+                        {"data": {"type": "appInfoLocalizations",
+                                  "attributes": {"locale": locale, **wanted},
+                                  "relationships": {"appInfo": {"data": {
+                                      "type": "appInfos", "id": info_id}}}}})
+        if s not in (200, 201):
+            asc.die(f"failed to create product-page copy for {locale}", r)
+        print("   ok")
+    return on_page
+
+
+def set_product_page_copy(existing, meta, dry):
+    """Phase 3: name + subtitle changes on existing locales. -> locales ASC refused.
+
+    Runs after the version copy and only warns on a refusal (a taken name, say):
+    the product page is cosmetic, What's New is what a release needs.
+    """
+    refused = []
+    for locale, wanted in _app_info_wanted(meta).items():
+        if locale not in existing or not wanted:
             continue
         loc_id, current = existing[locale]
         delta = _changed(current, wanted)
@@ -279,8 +304,18 @@ def set_app_info_copy(meta, dry, force):
                         {"data": {"type": "appInfoLocalizations", "id": loc_id,
                                   "attributes": delta}})
         if s not in (200, 201):
-            asc.die(f"failed to set product-page copy for {locale}", r)
+            print(f"!! {locale}: ASC refused the product-page copy (HTTP {s}): {asc_detail(r)}")
+            refused.append(locale)
+            continue
         print("   ok")
+    return refused
+
+
+def asc_detail(payload):
+    try:
+        return payload["errors"][0].get("detail") or payload["errors"][0].get("title") or ""
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return str(payload)[:200]
 
 
 def main():
@@ -313,8 +348,13 @@ def main():
             print("mean to change this one.")
             sys.exit(2)
 
-    set_app_info_copy(meta, dry, force)
-    set_version_copy(ver_id, meta, dry)
+    info_id, existing = editable_app_info(force)
+    on_page = create_product_page_locales(info_id, existing, meta, dry) if info_id else None
+    set_version_copy(ver_id, meta, dry, on_page)
+    refused = set_product_page_copy(existing, meta, dry) if info_id else []
+    if refused:
+        print(f"\n!! product-page copy NOT updated for {', '.join(refused)} — fix the text and re-run;")
+        print("   the version copy above went through, so the release can continue.")
     if dry:
         print("\n(dry run — no changes made)")
     else:
