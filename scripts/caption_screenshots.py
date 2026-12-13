@@ -12,6 +12,24 @@ Layout copied from beer-llama-ios/scripts/caption_screenshots.py. Needs Pillow.
 Order is the design (docs/listkomat/2026-12-12-app-store-listing-design.md in the apps hub): the first
 three answer a searcher's questions — is this my ticket, what's the catch, does it work in my city.
 Captions never mention price or "free"/"zdarma" (Guideline 2.3.7).
+
+Capture recipe (2026-12-12, iPhone 17 Pro Max simulator, iOS 27.1; capture with `xcrun simctl io <udid>
+screenshot --type=png`, the MCP screenshot is downscaled):
+- Language: the app via `-AppleLanguages (cs)` / `(en)`; the Lock Screen date follows the SYSTEM language,
+  so for cs: `simctl spawn <udid> defaults write -g AppleLanguages -array cs en` + reboot.
+- Location Prague (`simctl location <udid> set 50.0870,14.4208`); dismiss the foreign-SIM notice once.
+- Status bar: `simctl status_bar <udid> override --time "$(date +%H:%M)" …` so it matches "Platí do"; never
+  9:41 (a running ticket shows the real time). A `--time` override also fakes the Lock Screen DATE (1. 1.):
+  for the Lock Screen override everything but the time.
+- Tapping a ticket in the simulator starts the countdown + Live Activity (no SMS composer there);
+  "Potvrdit nyní" skips Prague's 2-minute wait.
+- Lock Screen: hardware lock buttons and edge swipes don't reach iOS 27.1 via AXe; Jiri presses ⌘L in the
+  Simulator window. Unlock once after any reboot first (before the first unlock iOS hides the timer as
+  "28:––"). After locking, the screen sits dimmed (always-on: no status bar, "28:––"); it wakes on
+  `simctl status_bar <udid> clear` + override, or the Simulator window's 3×3-squares button (same moment,
+  either works). First lock also asks "Allow Live Activities" — tap Allow. Dark appearance reads best.
+- Live map: capture when Prague runs the day network (night lines 91–99/9xx look odd), ~05:30–23:00 CET.
+- Rain (shot 6): four quick taps on the 🦄 button, capture ~0.5 s later.
 """
 import os
 import sys
