@@ -1,4 +1,1 @@
-• U měst bez živé mapy to aplikace nově řekne rovnou pod seznamem lístků.
-• Název lístku se vždy ukazuje v jazyce aplikace, i po jeho přepnutí.
-• Čitelnější tlačítka a texty v pruhu s lístkem i na zamčené obrazovce; lepší podpora VoiceOveru.
-• Plynulejší déšť maskotů. Při omezeném pohybu se nespustí.
+Nové snímky a popis v App Storu, ať Lístkomat snáz najdou další cestující. V aplikaci se nic nemění.

@@ -1,4 +1,1 @@
-• Cities without a live map now say so right under the ticket list.
-• The ticket name always follows the app's language, even after you switch it.
-• More readable buttons and text in the ticket banner and on the Lock Screen; better VoiceOver support.
-• A smoother mascot rain, which stays off when Reduce Motion is on.
+New App Store screenshots and description, so more riders can find Lístkomat. Nothing changes in the app.

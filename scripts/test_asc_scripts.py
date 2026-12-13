@@ -636,5 +636,88 @@ class PreflightTests(unittest.TestCase):
         self.assertNotIn("Traceback", out)
 
 
+class NewVersionTests(unittest.TestCase):
+    """asc_new_version: product-page copy (name + subtitle) and new locales (2.8 adds en-GB)."""
+
+    def setUp(self):
+        self.nv = load("asc_new_version")
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.nv.ROOT = self.tmp
+        self.calls = []
+
+    def write(self, locale, **files):
+        d = os.path.join(self.tmp, "fastlane", "metadata", locale)
+        os.makedirs(d, exist_ok=True)
+        for name, text in files.items():
+            with open(os.path.join(d, f"{name}.txt"), "w") as f:
+                f.write(text)
+
+    def run_quiet(self, fn, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            fn(*args)
+        return out.getvalue()
+
+    def fake_asc(self, app_info_locales):
+        """One editable appInfo holding `app_info_locales` ({locale: attributes})."""
+        def call(method, path, body=None):
+            self.calls.append((method, path, body))
+            if method == "GET" and path.startswith(f"/v1/apps/{self.nv.asc.APP_ID}/appInfos"):
+                return 200, {"data": [{"id": "live", "attributes": {"appStoreState": "READY_FOR_SALE"}},
+                                      {"id": "next", "attributes": {"appStoreState": "PREPARE_FOR_SUBMISSION"}}]}
+            if method == "GET" and path.startswith("/v1/appInfos/next/appInfoLocalizations"):
+                return 200, {"data": [{"id": f"ail-{loc}", "attributes": {"locale": loc, **attrs}}
+                                      for loc, attrs in app_info_locales.items()]}
+            if method in ("PATCH", "POST"):
+                return 200, {"data": {"id": "new"}}
+            raise AssertionError(f"unexpected call {method} {path}")
+        self.nv.asc.call = call
+
+    def test_name_is_read_and_capped_at_30(self):
+        self.write("cs", release_notes="x", name="Lístkomat: SMS jízdenky MHD")
+        self.assertEqual(self.nv.metadata()["cs"]["name"], "Lístkomat: SMS jízdenky MHD")
+        self.write("cs", release_notes="x", name="L" * 31)
+        with self.assertRaises(SystemExit):
+            self.run_quiet(self.nv.metadata)
+
+    def test_a_locale_missing_on_the_appinfo_is_created_with_name_and_subtitle(self):
+        self.fake_asc({"cs": {"name": "Lístkomat", "subtitle": "SMS jízdenky bez registrace"}})
+        meta = {"cs": {"name": "Lístkomat: SMS jízdenky MHD", "subtitle": "Lístek bez registrace, offline"},
+                "en-GB": {"name": "Lístkomat: SMS transit tickets", "subtitle": "Prague, Brno & more, no signup"}}
+        self.run_quiet(self.nv.set_app_info_copy, meta, False, False)
+        writes = [(m, p, b) for m, p, b in self.calls if m in ("PATCH", "POST")]
+        self.assertEqual(writes[0][0:2], ("PATCH", "/v1/appInfoLocalizations/ail-cs"))
+        self.assertEqual(writes[0][2]["data"]["attributes"],
+                         {"name": "Lístkomat: SMS jízdenky MHD", "subtitle": "Lístek bez registrace, offline"})
+        method, path, body = writes[1]
+        self.assertEqual((method, path), ("POST", "/v1/appInfoLocalizations"))
+        self.assertEqual(body["data"]["attributes"], {"locale": "en-GB", "name": "Lístkomat: SMS transit tickets",
+                                                      "subtitle": "Prague, Brno & more, no signup"})
+        self.assertEqual(body["data"]["relationships"]["appInfo"]["data"], {"type": "appInfos", "id": "next"})
+
+    def test_a_new_locale_without_a_name_stops(self):
+        self.fake_asc({"cs": {"name": "Lístkomat"}})
+        with self.assertRaises(SystemExit):
+            self.run_quiet(self.nv.set_app_info_copy, {"en-GB": {"subtitle": "x"}}, False, False)
+        self.assertFalse([c for c in self.calls if c[0] == "POST"])
+
+    def test_a_dry_run_writes_nothing(self):
+        self.fake_asc({"cs": {"name": "Lístkomat"}})
+        self.run_quiet(self.nv.set_app_info_copy, {"cs": {"name": "New"}, "en-GB": {"name": "New"}}, True, False)
+        self.assertFalse([c for c in self.calls if c[0] in ("PATCH", "POST")])
+
+    def test_product_page_copy_goes_before_the_version_copy(self):
+        order = []
+        self.nv.set_app_info_copy = lambda *a: order.append("app_info")
+        self.nv.set_version_copy = lambda *a: order.append("version")
+        self.nv.find_version = lambda v: {"id": "v", "attributes": {"appStoreState": "PREPARE_FOR_SUBMISSION"}}
+        self.nv.marketing_version = lambda: "2.8"
+        self.nv.metadata = lambda: {"cs": {"whatsNew": "x"}}
+        with mock.patch.object(sys, "argv", ["asc_new_version.py"]):
+            self.run_quiet(self.nv.main)
+        self.assertEqual(order, ["app_info", "version"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,1 +1,1 @@
-sms,ticket,transit,transport,tram,bus,prague,brno,ostrava,czech,jízdenka,mhd
+ticket,transport,tram,bus,metro,ostrava,pilsen,liberec,olomouc,czech,czechia,jízdenka,mhd,travel

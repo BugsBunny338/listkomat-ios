@@ -34,10 +34,12 @@ WHAT IT DOES
       release_notes.txt -> whatsNew     ) per-version, on appStoreVersionLocalizations
       description.txt   -> description  )
       keywords.txt      -> keywords     )
-      subtitle.txt      -> subtitle       product page, on appInfoLocalizations
+      name.txt          -> name         ) product page, on appInfoLocalizations
+      subtitle.txt      -> subtitle     )
 
   A new version inherits its localizations from the previous one, so this is
-  normally a PATCH; a locale ASC does not have yet is POSTed. Only fields that
+  normally a PATCH; a locale ASC does not have yet is POSTed — on the appInfo
+  first (it needs name.txt), then on the version. Only fields that
   actually differ are sent, so a re-run prints "already current" and does
   nothing. Length limits are checked locally, because ASC answers an over-long
   value with a generic 409.
@@ -89,9 +91,9 @@ VERSION_FIELDS = {"whatsNew": "release_notes",
                   "description": "description",
                   "keywords": "keywords"}
 # Product-page copy: lives on appInfoLocalizations, independent of any version.
-APP_INFO_FIELDS = {"subtitle": "subtitle"}
+APP_INFO_FIELDS = {"name": "name", "subtitle": "subtitle"}
 # ASC rejects over-long values with a generic 409, so check locally first.
-LIMITS = {"subtitle": 30, "keywords": 100, "description": 4000, "whatsNew": 4000}
+LIMITS = {"name": 30, "subtitle": 30, "keywords": 100, "description": 4000, "whatsNew": 4000}
 
 
 def marketing_version():
@@ -210,7 +212,11 @@ def set_version_copy(ver_id, meta, dry):
 
 
 def set_app_info_copy(meta, dry, force):
-    """Subtitle — product-page copy, which hangs off appInfo, not the version.
+    """Name + subtitle — product-page copy, which hangs off appInfo, not the version.
+
+    A locale the appInfo lacks is created here (ASC requires its name), which is
+    why this runs before set_version_copy: a new language exists on the product
+    page before its per-version copy is added.
 
     An app carries several appInfos at once: the live one (READY_FOR_SALE) plus
     one per in-flight submission. Only an editable one may be written, so while
@@ -231,7 +237,7 @@ def set_app_info_copy(meta, dry, force):
     if not editable:
         states = ", ".join(sorted({d["attributes"].get("appStoreState") or "?"
                                    for d in r.get("data", [])}))
-        print(f"   subtitle: no editable appInfo (states: {states}) — skipping")
+        print(f"   product-page copy: no editable appInfo (states: {states}) — skipping")
         if not force:
             print("      product-page copy is only editable between submissions;")
             print("      re-run after this release is approved.")
@@ -247,7 +253,19 @@ def set_app_info_copy(meta, dry, force):
 
     for locale, wanted in wanted_by_locale.items():
         if locale not in existing:
-            print(f"   subtitle[{locale}]: locale not on appInfo {info_id} — skipping")
+            if "name" not in wanted:
+                asc.die(f"{locale} is new on appInfo {info_id}: add fastlane/metadata/{locale}/name.txt")
+            print(f"-> {locale}: creating product-page localization with {', '.join(wanted)}")
+            if dry:
+                continue
+            s, r = asc.call("POST", "/v1/appInfoLocalizations",
+                            {"data": {"type": "appInfoLocalizations",
+                                      "attributes": {"locale": locale, **wanted},
+                                      "relationships": {"appInfo": {"data": {
+                                          "type": "appInfos", "id": info_id}}}}})
+            if s not in (200, 201):
+                asc.die(f"failed to create product-page copy for {locale}", r)
+            print("   ok")
             continue
         loc_id, current = existing[locale]
         delta = _changed(current, wanted)
@@ -295,8 +313,8 @@ def main():
             print("mean to change this one.")
             sys.exit(2)
 
-    set_version_copy(ver_id, meta, dry)
     set_app_info_copy(meta, dry, force)
+    set_version_copy(ver_id, meta, dry)
     if dry:
         print("\n(dry run — no changes made)")
     else:

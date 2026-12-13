@@ -11,21 +11,26 @@ ever uploaded.
 
 - `cs/` — Czech (primary locale)
 - `en-US/` — English (added with the English localization, issue #3)
+- `en-GB/` — English (U.K.), since 2.8. Czechia (and most European storefronts) index
+  Czech + English (U.K.), not en-US, so this is the English listing visitors in Czechia see and
+  its keywords also carry the Czech words that don't fit in `cs/keywords.txt`.
 
 | file | ASC field | scope |
 |------|-----------|-------|
 | `release_notes.txt` | What's New | per version |
 | `description.txt` | Description | per version |
 | `keywords.txt` | Keywords | per version |
+| `name.txt` | Name (≤ 30) | product page |
 | `subtitle.txt` | Subtitle | product page |
 
-Subtitle is product-page copy and is only editable **between** submissions —
+Name and subtitle are product-page copy and only editable **between** submissions —
 while a release is in review the script skips it with a note. Re-run
-`asc_new_version.py` after approval to land a subtitle change.
+`asc_new_version.py` after approval to land a name/subtitle change. A locale that is new
+on the product page needs `name.txt` (ASC requires it).
 
-Screenshots are still uploaded by hand.
+Screenshots: `fastlane/screenshots/` (captioned by `scripts/caption_screenshots.py`).
 
-Constraints (checked by the script before it calls ASC): subtitle ≤ 30 chars,
+Constraints (checked by the script before it calls ASC): name and subtitle ≤ 30 chars,
 keywords ≤ 100 chars, description ≤ 4000.
 
 ## Writing keywords
