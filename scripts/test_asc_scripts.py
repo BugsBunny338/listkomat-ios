@@ -33,8 +33,10 @@ def load(name):
 class FakeSubmitASC:
     """Answers asc_submit's calls: one version, one VALID build, the given open submissions."""
 
-    def __init__(self, ver_state="PREPARE_FOR_SUBMISSION", subs=(), cancel_status=200, cancel_sticks=True):
+    def __init__(self, ver_state="PREPARE_FOR_SUBMISSION", subs=(), cancel_status=200, cancel_sticks=True,
+                 cancel_code="STATE_ERROR"):
         self.ver_state = ver_state
+        self.cancel_code = cancel_code
         self.subs = dict(subs)                    # {submission id: state}
         self.cancel_status = cancel_status
         self.cancel_sticks = cancel_sticks        # False: ASC accepts the cancel but the submission stays open
@@ -61,7 +63,7 @@ class FakeSubmitASC:
         attributes = (body or {}).get("data", {}).get("attributes", {})
         if method == "PATCH" and path.startswith("/v1/reviewSubmissions/") and attributes.get("canceled"):
             if self.cancel_status != 200:
-                return self.cancel_status, {"errors": [{"code": "STATE_ERROR"}]}
+                return self.cancel_status, {"errors": [{"code": self.cancel_code}]}
             if self.cancel_sticks:
                 self.subs[path.rsplit("/", 1)[1]] = "CANCELED"
             return 200, {"data": {"attributes": {}}}
@@ -190,6 +192,26 @@ class SubmitTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.run_main(fake)
         self.assertNotIn("/v1/reviewSubmissions", [p for m, p, b in fake.writes])
+
+    def test_an_uncancellable_empty_draft_is_reused(self):
+        # Lístkomat 2.8, 2026-12-13: two empty READY_FOR_REVIEW drafts that ASC wouldn't cancel
+        # ("Resource is not in cancellable state"): the version goes into the first one.
+        fake = FakeSubmitASC(subs={"d1": "READY_FOR_REVIEW", "d2": "READY_FOR_REVIEW"}, cancel_status=409,
+                             cancel_code="STATE_ERROR.ENTITY_STATE_INVALID")
+        self.assertIn("DONE", self.run_main(fake))
+        writes = [(m, p, b) for m, p, b in fake.writes]
+        self.assertNotIn(("POST", "/v1/reviewSubmissions"), [(m, p) for m, p, b in writes])
+        item = next(b for m, p, b in writes if p == "/v1/reviewSubmissionItems")
+        self.assertEqual(item["data"]["relationships"]["reviewSubmission"]["data"]["id"], "d1")
+        submit = [p for m, p, b in writes if (b or {}).get("data", {}).get("attributes", {}).get("submitted")]
+        self.assertEqual(submit, ["/v1/reviewSubmissions/d1"])
+
+    def test_an_uncancellable_submission_after_a_rejection_still_stops(self):
+        fake = FakeSubmitASC(subs={"s1": "UNRESOLVED_ISSUES"}, cancel_status=409,
+                             cancel_code="STATE_ERROR.ENTITY_STATE_INVALID")
+        with self.assertRaises(SystemExit):
+            self.run_main(fake)
+        self.assertNotIn("/v1/reviewSubmissionItems", [p for m, p, b in fake.writes])
 
     def test_a_cancel_that_never_lands_stops_before_a_new_submission(self):
         fake = FakeSubmitASC(subs={"s1": "READY_FOR_REVIEW"}, cancel_sticks=False)
