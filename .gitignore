@@ -30,7 +30,7 @@ Carthage/Build/
 # Fastlane
 fastlane/report.xml
 fastlane/Preview.html
-fastlane/screenshots/**/*.png
+# fastlane/screenshots/ is committed: masters + captioned store set (scripts/caption_screenshots.py)
 fastlane/test_output
 
 # Python bytecode (scripts/)
