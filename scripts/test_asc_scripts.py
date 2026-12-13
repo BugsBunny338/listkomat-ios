@@ -807,7 +807,7 @@ class ScreenshotSlotTests(unittest.TestCase):
     def setUp(self):
         self.sh = load("asc_screenshots")
         self.calls, self.uploaded = [], {}
-        self.refuse_67 = False
+        self.refuse_67 = False          # False, or the HTTP status ASC answers the 67 reservation with
 
     def rows(self):
         from PIL import Image
@@ -823,8 +823,8 @@ class ScreenshotSlotTests(unittest.TestCase):
             return 201, {"data": {"id": f"set-{t}"}}
         if method == "POST" and path == "/v1/appScreenshots":
             set_id = body["data"]["relationships"]["appScreenshotSet"]["data"]["id"]
-            if self.refuse_67 and set_id == "set-APP_IPHONE_67":
-                return 409, {"errors": [{"detail": "display type not allowed"}]}
+            if self.refuse_67 is not False and set_id == "set-APP_IPHONE_67":
+                return self.refuse_67, {"errors": [{"detail": "display type not allowed"}]}
             n = len(self.uploaded.setdefault(set_id, []))
             self.uploaded[set_id].append(f"{set_id}-{n}")
             return 201, {"data": {"id": f"{set_id}-{n}", "attributes": {"uploadOperations": []}}}
@@ -867,12 +867,35 @@ class ScreenshotSlotTests(unittest.TestCase):
         self.assertIn(("DELETE", "/v1/appScreenshots/stale-1"), self.calls)
         self.assertEqual(len(self.uploaded["set-APP_IPHONE_67"]), 2)
 
-    def test_a_refused_67_slot_deletes_the_stale_set(self):
-        self.refuse_67 = True
+    def test_a_refused_67_slot_deletes_the_stale_set_whole(self):
+        self.refuse_67 = 409
         sets = [{"id": "set-APP_IPHONE_67", "attributes": {"screenshotDisplayType": "APP_IPHONE_67"}}]
         out = self.sync(sets, "APP_IPHONE_67", (1290, 2796), False)
         self.assertIn(("DELETE", "/v1/appScreenshotSets/set-APP_IPHONE_67"), self.calls)
+        # the old shots were never deleted one by one: the probe reservation came first
+        self.assertNotIn(("DELETE", "/v1/appScreenshots/stale-1"), self.calls)
         self.assertIn("stale set deleted", out)
+
+    def test_a_transient_error_on_the_67_slot_stops_without_deleting(self):
+        for status in (503, 429, 401, 0):
+            self.calls.clear()
+            self.refuse_67 = status
+            sets = [{"id": "set-APP_IPHONE_67", "attributes": {"screenshotDisplayType": "APP_IPHONE_67"}}]
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.sync(sets, "APP_IPHONE_67", (1290, 2796), False)
+            self.assertFalse([c for c in self.calls if c[0] == "DELETE"], status)
+
+    def test_the_medium_slot_is_covered_not_padded(self):
+        from PIL import Image
+        src = Image.new("RGB", (1290, 2796), (255, 255, 255))
+        src.paste((200, 0, 0), (1, 2756, 1290, 2796))      # red bottom stripe; bottom-left pixel stays white
+        buf = io.BytesIO()
+        src.save(buf, format="PNG")
+        out = Image.open(io.BytesIO(self.sh.fitted(buf.getvalue(), (1206, 2622)))).convert("RGB")
+        self.assertEqual(out.size, (1206, 2622))
+        r, g, b = out.getpixel((603, 2621))
+        self.assertGreater(r, 150)
+        self.assertLess(g, 60)
 
     def test_a_refused_required_slot_stops(self):
         self.sh.asc.call = lambda m, p, b=None: (409, {"errors": [{"detail": "no"}]}) if m == "POST" and p == "/v1/appScreenshots" else self.fake(m, p, b)

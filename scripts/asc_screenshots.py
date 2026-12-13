@@ -63,18 +63,17 @@ def png_info(path):
 
 
 def fitted(data, size):
-    """PNG bytes at exactly `size`: scale to the width, centre-crop the height (aspect differs < 1 %)."""
+    """PNG bytes at exactly `size`: scale to cover it, centre-crop the overflow (aspects differ < 1 %)."""
     from PIL import Image
     im = Image.open(io.BytesIO(data)).convert("RGB")
     if im.size == size:
         return data
     w, h = size
-    scaled = im.resize((w, round(im.height * w / im.width)), Image.LANCZOS)
-    top = max(0, (scaled.height - h) // 2)
-    out = Image.new("RGB", size, scaled.getpixel((0, scaled.height - 1)))
-    out.paste(scaled.crop((0, top, w, top + min(h, scaled.height))), (0, 0))
+    k = max(w / im.width, h / im.height)
+    scaled = im.resize((max(w, round(im.width * k)), max(h, round(im.height * k))), Image.LANCZOS)
+    left, top = (scaled.width - w) // 2, (scaled.height - h) // 2
     buf = io.BytesIO()
-    out.save(buf, format="PNG")
+    scaled.crop((left, top, left + w, top + h)).save(buf, format="PNG")
     return buf.getvalue()
 
 
@@ -161,33 +160,54 @@ def shot_states(set_id):
     return shots, [((x["attributes"].get("assetDeliveryState") or {}).get("state")) for x in shots]
 
 
+REFUSALS = {403, 409, 422}   # ASC saying no to the slot itself; anything else is transient: stop, re-run
+
+
+def reserve(set_id, name, data):
+    return asc.call("POST", "/v1/appScreenshots", {"data": {
+        "type": "appScreenshots", "attributes": {"fileName": name, "fileSize": len(data)},
+        "relationships": {"appScreenshotSet": {"data": {"type": "appScreenshotSets", "id": set_id}}}}})
+
+
+def finish(shot, name, data, md5):
+    """Upload a reserved screenshot's bytes and commit it with its MD5. -> its id."""
+    for op in shot["attributes"].get("uploadOperations") or []:
+        upload_part(op, data, name)
+    s, r = asc.call("PATCH", f"/v1/appScreenshots/{shot['id']}", {"data": {
+        "type": "appScreenshots", "id": shot["id"],
+        "attributes": {"uploaded": True, "sourceFileChecksum": md5}}})
+    if s != 200:
+        asc.die(f"{name}: commit refused; the set is partial, re-run to repair", r)
+    print(f"     uploaded {name}")
+    return shot["id"]
+
+
 def replace(set_id, rows, required=True):
-    """-> the new screenshot ids, or None when an optional slot refused the first upload
-    (its old screenshots are gone by then, and the caller deletes the empty set)."""
-    for old in get(f"/v1/appScreenshotSets/{set_id}/appScreenshots", "the screenshot set"):
-        s, r = asc.call("DELETE", f"/v1/appScreenshots/{old['id']}")
-        if s not in (200, 204):
-            asc.die(f"could not delete screenshot {old['id']}", r)
-    ids = []
-    for name, data, md5 in rows:
-        s, r = asc.call("POST", "/v1/appScreenshots", {"data": {
-            "type": "appScreenshots", "attributes": {"fileName": name, "fileSize": len(data)},
-            "relationships": {"appScreenshotSet": {"data": {"type": "appScreenshotSets", "id": set_id}}}}})
-        if s != 201 and not required and not ids:
+    """-> the new screenshot ids, or None when an optional slot refuses uploads.
+
+    On an optional slot the first upload is reserved BEFORE the old screenshots are
+    deleted, so a refusal leaves the old set whole (the caller then deletes the set).
+    """
+    old = get(f"/v1/appScreenshotSets/{set_id}/appScreenshots", "the screenshot set")
+    ids, todo = [], list(rows)
+    if not required:
+        name, data, md5 = todo.pop(0)
+        s, r = reserve(set_id, name, data)
+        if s in REFUSALS:
             print(f"     !! ASC refused uploads to this slot (HTTP {s}): {nv.asc_detail(r)}")
             return None
         if s != 201:
+            asc.die(f"{name}: reservation failed (HTTP {s}); nothing deleted, re-run", r)
+        ids.append(finish(r["data"], name, data, md5))
+    for shot in old:
+        s, r = asc.call("DELETE", f"/v1/appScreenshots/{shot['id']}")
+        if s not in (200, 204):
+            asc.die(f"could not delete screenshot {shot['id']}", r)
+    for name, data, md5 in todo:
+        s, r = reserve(set_id, name, data)
+        if s != 201:
             asc.die(f"{name}: reservation refused; the set is partial, re-run to repair", r)
-        shot = r["data"]
-        for op in shot["attributes"].get("uploadOperations") or []:
-            upload_part(op, data, name)
-        s, r = asc.call("PATCH", f"/v1/appScreenshots/{shot['id']}", {"data": {
-            "type": "appScreenshots", "id": shot["id"],
-            "attributes": {"uploaded": True, "sourceFileChecksum": md5}}})
-        if s != 200:
-            asc.die(f"{name}: commit refused; the set is partial, re-run to repair", r)
-        print(f"     uploaded {name}")
-        ids.append(shot["id"])
+        ids.append(finish(r["data"], name, data, md5))
     return ids
 
 
@@ -239,7 +259,8 @@ def sync_slot(locale, loc_id, shot_sets, display_type, rows, required, dry):
     if ids is None:
         s, r = asc.call("DELETE", f"/v1/appScreenshotSets/{current['id']}")
         if s not in (200, 204):
-            asc.die(f"{label}: could not delete the stale set; remove it in the ASC web UI", r)
+            asc.die(f"{label}: could not delete the stale set (its old screenshots are intact);"
+                    " remove it in the ASC web UI", r)
         print("   stale set deleted; large iPhones show the medium-display set")
         return
     wait_processed(current["id"], len(ids))
