@@ -801,5 +801,84 @@ class ScreenshotSetTests(unittest.TestCase):
                 self.sh.repo_sets()
 
 
+class ScreenshotSlotTests(unittest.TestCase):
+    """asc_screenshots.sync_slot: the required medium-display slot, and the stale 6.7" set from 2.7."""
+
+    def setUp(self):
+        self.sh = load("asc_screenshots")
+        self.calls, self.uploaded = [], {}
+        self.refuse_67 = False
+
+    def rows(self):
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (1290, 2796), (86, 196, 207)).save(buf, format="PNG")
+        data = buf.getvalue()
+        return [("01-a.png", data, "x"), ("02-b.png", data, "y")]
+
+    def fake(self, method, path, body=None):
+        self.calls.append((method, path))
+        if method == "POST" and path == "/v1/appScreenshotSets":
+            t = body["data"]["attributes"]["screenshotDisplayType"]
+            return 201, {"data": {"id": f"set-{t}"}}
+        if method == "POST" and path == "/v1/appScreenshots":
+            set_id = body["data"]["relationships"]["appScreenshotSet"]["data"]["id"]
+            if self.refuse_67 and set_id == "set-APP_IPHONE_67":
+                return 409, {"errors": [{"detail": "display type not allowed"}]}
+            n = len(self.uploaded.setdefault(set_id, []))
+            self.uploaded[set_id].append(f"{set_id}-{n}")
+            return 201, {"data": {"id": f"{set_id}-{n}", "attributes": {"uploadOperations": []}}}
+        if method == "GET" and path.endswith("/appScreenshots"):
+            set_id = path.split("/")[3]
+            return 200, {"data": [{"id": i, "attributes": {"assetDeliveryState": {"state": "COMPLETE"},
+                                                           "sourceFileChecksum": "old"}}
+                                  for i in self.uploaded.get(set_id, ["stale-1"] if "67" in set_id else [])]}
+        if method in ("PATCH", "DELETE"):
+            return 200, {}
+        raise AssertionError(f"unexpected {method} {path}")
+
+    def sync(self, shot_sets, display_type, size, required):
+        self.sh.asc.call = self.fake
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.sh.sync_slot("cs", "loc", shot_sets, display_type, self.sh.for_slot(self.rows(), size),
+                              required, False)
+        return out.getvalue()
+
+    def test_files_are_fitted_to_the_medium_slot(self):
+        from PIL import Image
+        rows = self.sh.for_slot(self.rows(), (1206, 2622))
+        self.assertEqual(Image.open(io.BytesIO(rows[0][1])).size, (1206, 2622))
+        self.assertEqual(self.sh.for_slot(self.rows(), (1290, 2796))[0][1], self.rows()[0][1])
+
+    def test_the_required_slot_is_created_and_filled(self):
+        self.sync([], "APP_IPHONE_61", (1206, 2622), True)
+        self.assertIn(("POST", "/v1/appScreenshotSets"), self.calls)
+        self.assertEqual(len(self.uploaded["set-APP_IPHONE_61"]), 2)
+
+    def test_no_67_set_means_nothing_to_do(self):
+        out = self.sync([], "APP_IPHONE_67", (1290, 2796), False)
+        self.assertEqual(self.calls, [])
+        self.assertIn("nothing stale", out)
+
+    def test_the_stale_67_set_is_replaced(self):
+        sets = [{"id": "set-APP_IPHONE_67", "attributes": {"screenshotDisplayType": "APP_IPHONE_67"}}]
+        self.sync(sets, "APP_IPHONE_67", (1290, 2796), False)
+        self.assertIn(("DELETE", "/v1/appScreenshots/stale-1"), self.calls)
+        self.assertEqual(len(self.uploaded["set-APP_IPHONE_67"]), 2)
+
+    def test_a_refused_67_slot_deletes_the_stale_set(self):
+        self.refuse_67 = True
+        sets = [{"id": "set-APP_IPHONE_67", "attributes": {"screenshotDisplayType": "APP_IPHONE_67"}}]
+        out = self.sync(sets, "APP_IPHONE_67", (1290, 2796), False)
+        self.assertIn(("DELETE", "/v1/appScreenshotSets/set-APP_IPHONE_67"), self.calls)
+        self.assertIn("stale set deleted", out)
+
+    def test_a_refused_required_slot_stops(self):
+        self.sh.asc.call = lambda m, p, b=None: (409, {"errors": [{"detail": "no"}]}) if m == "POST" and p == "/v1/appScreenshots" else self.fake(m, p, b)
+        with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.sh.sync_slot("cs", "loc", [], "APP_IPHONE_61", self.sh.for_slot(self.rows(), (1206, 2622)), True, False)
+
+
 if __name__ == "__main__":
     unittest.main()

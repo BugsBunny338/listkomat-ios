@@ -9,9 +9,12 @@ Usage:
     python3 scripts/asc_screenshots.py             # upload where they differ
     python3 scripts/asc_screenshots.py --help
 
-The slot is ASC's 6.7"/6.9" iPhone set (display type APP_IPHONE_67, the one 2.7
-used): 1290×2796 or 1320×2868 portrait, PNG without alpha. en-GB has no folder of its
-own: it gets the en-US screenshots (LOCALE_FOLDERS). Every file is
+Two slots, from one set of 1290×2796 (or 1320×2868) PNGs without alpha:
+- APP_IPHONE_61, "iPhone with Dynamic Island (medium display)", 1206×2622 — the slot ASC's
+  2026 layout requires (Beer Llama 1.0); the files are resized for it in memory.
+- APP_IPHONE_67, the 6.7" set 2.7 shipped with. Replaced too, so large iPhones never keep
+  the old raw screens; if ASC refuses uploads there, the stale set is deleted instead.
+en-GB has no folder of its own: it gets the en-US screenshots (LOCALE_FOLDERS). Every file is
 checked, every locale folder must hold the same file names, and every locale must exist on the
 version, before any write. A locale
 whose screenshots already match the repo (same MD5s in the same order, all
@@ -29,7 +32,7 @@ or in-review version can't change). Run asc_new_version.py first: it creates the
 version and its locales. Any other argument is refused before anything reaches
 App Store Connect.
 """
-import hashlib, importlib.util, os, struct, sys, time, urllib.error, urllib.request
+import hashlib, importlib.util, io, os, struct, sys, time, urllib.error, urllib.request
 
 _spec = importlib.util.spec_from_file_location(
     "asc_new_version", os.path.join(os.path.dirname(os.path.abspath(__file__)), "asc_new_version.py"))
@@ -39,8 +42,9 @@ asc = nv.asc
 
 USAGE = "usage: asc_screenshots.py [--dry-run] [--help]"
 SHOTS = os.environ.get("ASC_SCREENSHOTS_DIR", os.path.join(nv.ROOT, "fastlane", "screenshots"))
-DISPLAY_TYPE = "APP_IPHONE_67"
-SIZES = {(1290, 2796), (1320, 2868)}
+SIZES = {(1290, 2796), (1320, 2868)}          # what the repo holds
+DISPLAY_TYPES = (("APP_IPHONE_61", (1206, 2622), True),    # (type, size, required)
+                 ("APP_IPHONE_67", (1290, 2796), False))
 LOCALE_FOLDERS = {"en-GB": "en-US"}   # ASC locale → screenshot folder it shares
 ALPHA_COLOUR_TYPES = {4, 6}   # PNG greyscale+alpha, RGBA
 WAIT_SECONDS = 1800
@@ -56,6 +60,31 @@ def png_info(path):
         asc.die(f"{path}: not a PNG")
     width, height = struct.unpack(">II", head[16:24])
     return width, height, head[25]
+
+
+def fitted(data, size):
+    """PNG bytes at exactly `size`: scale to the width, centre-crop the height (aspect differs < 1 %)."""
+    from PIL import Image
+    im = Image.open(io.BytesIO(data)).convert("RGB")
+    if im.size == size:
+        return data
+    w, h = size
+    scaled = im.resize((w, round(im.height * w / im.width)), Image.LANCZOS)
+    top = max(0, (scaled.height - h) // 2)
+    out = Image.new("RGB", size, scaled.getpixel((0, scaled.height - 1)))
+    out.paste(scaled.crop((0, top, w, top + min(h, scaled.height))), (0, 0))
+    buf = io.BytesIO()
+    out.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def for_slot(rows, size):
+    """[(name, bytes, md5)] resized for one slot."""
+    out = []
+    for name, data, _ in rows:
+        b = fitted(data, size)
+        out.append((name, b, hashlib.md5(b).hexdigest()))
+    return out
 
 
 def repo_sets():
@@ -132,7 +161,9 @@ def shot_states(set_id):
     return shots, [((x["attributes"].get("assetDeliveryState") or {}).get("state")) for x in shots]
 
 
-def replace(set_id, rows):
+def replace(set_id, rows, required=True):
+    """-> the new screenshot ids, or None when an optional slot refused the first upload
+    (its old screenshots are gone by then, and the caller deletes the empty set)."""
     for old in get(f"/v1/appScreenshotSets/{set_id}/appScreenshots", "the screenshot set"):
         s, r = asc.call("DELETE", f"/v1/appScreenshots/{old['id']}")
         if s not in (200, 204):
@@ -142,6 +173,9 @@ def replace(set_id, rows):
         s, r = asc.call("POST", "/v1/appScreenshots", {"data": {
             "type": "appScreenshots", "attributes": {"fileName": name, "fileSize": len(data)},
             "relationships": {"appScreenshotSet": {"data": {"type": "appScreenshotSets", "id": set_id}}}}})
+        if s != 201 and not required and not ids:
+            print(f"     !! ASC refused uploads to this slot (HTTP {s}): {nv.asc_detail(r)}")
+            return None
         if s != 201:
             asc.die(f"{name}: reservation refused; the set is partial, re-run to repair", r)
         shot = r["data"]
@@ -171,6 +205,51 @@ def wait_processed(set_id, count):
         time.sleep(POLL_SECONDS)
 
 
+def sync_slot(locale, loc_id, shot_sets, display_type, rows, required, dry):
+    label = f"{locale} {display_type}"
+    current = next((x for x in shot_sets if x["attributes"]["screenshotDisplayType"] == display_type), None)
+    if current is None and not required:
+        print(f"  {label}: no set, nothing stale to replace")
+        return
+    have, states = [], []
+    if current:
+        shots, states = shot_states(current["id"])
+        have = [x["attributes"].get("sourceFileChecksum") for x in shots]
+    if have == [md5 for _, _, md5 in rows] and "FAILED" not in states:
+        if all(s == "COMPLETE" for s in states):
+            print(f"  {label}: {len(rows)} screenshots already current")
+        else:
+            print(f"  {label}: matches the repo, {'still processing' if dry else 'waiting for processing'}")
+            if not dry:
+                wait_processed(current["id"], len(rows))
+        return
+    print(f"  {label}: {'would replace' if dry else 'replacing'} {len(have)} with {len(rows)} "
+          f"({', '.join(n for n, _, _ in rows)})")
+    if dry:
+        return
+    if current is None:
+        s, r = asc.call("POST", "/v1/appScreenshotSets", {"data": {
+            "type": "appScreenshotSets", "attributes": {"screenshotDisplayType": display_type},
+            "relationships": {"appStoreVersionLocalization": {
+                "data": {"type": "appStoreVersionLocalizations", "id": loc_id}}}}})
+        if s != 201:
+            asc.die(f"{label}: could not create the screenshot set", r)
+        current = r["data"]
+    ids = replace(current["id"], rows, required)
+    if ids is None:
+        s, r = asc.call("DELETE", f"/v1/appScreenshotSets/{current['id']}")
+        if s not in (200, 204):
+            asc.die(f"{label}: could not delete the stale set; remove it in the ASC web UI", r)
+        print("   stale set deleted; large iPhones show the medium-display set")
+        return
+    wait_processed(current["id"], len(ids))
+    s, r = asc.call("PATCH", f"/v1/appScreenshotSets/{current['id']}/relationships/appScreenshots",
+                    {"data": [{"type": "appScreenshots", "id": i} for i in ids]})
+    if s not in (200, 204):
+        asc.die(f"{label}: could not order the screenshots", r)
+    print("   ok, in file order")
+
+
 def main():
     args = sys.argv[1:]
     if "-h" in args or "--help" in args:
@@ -195,38 +274,8 @@ def main():
 
     for locale, rows in sets.items():
         shot_sets = get(f"/v1/appStoreVersionLocalizations/{locs[locale]}/appScreenshotSets", f"{locale} sets")
-        current = next((x for x in shot_sets if x["attributes"]["screenshotDisplayType"] == DISPLAY_TYPE), None)
-        have, states = [], []
-        if current:
-            shots, states = shot_states(current["id"])
-            have = [x["attributes"].get("sourceFileChecksum") for x in shots]
-        if have == [md5 for _, _, md5 in rows] and "FAILED" not in states:
-            if all(s == "COMPLETE" for s in states):
-                print(f"  {locale}: {len(rows)} screenshots already current")
-            else:
-                print(f"  {locale}: matches the repo, {'still processing' if dry else 'waiting for processing'}")
-                if not dry:
-                    wait_processed(current["id"], len(rows))
-            continue
-        print(f"  {locale}: {'would replace' if dry else 'replacing'} {len(have)} with {len(rows)} "
-              f"({', '.join(n for n, _, _ in rows)})")
-        if dry:
-            continue
-        if current is None:
-            s, r = asc.call("POST", "/v1/appScreenshotSets", {"data": {
-                "type": "appScreenshotSets", "attributes": {"screenshotDisplayType": DISPLAY_TYPE},
-                "relationships": {"appStoreVersionLocalization": {
-                    "data": {"type": "appStoreVersionLocalizations", "id": locs[locale]}}}}})
-            if s != 201:
-                asc.die(f"{locale}: could not create the screenshot set", r)
-            current = r["data"]
-        ids = replace(current["id"], rows)
-        wait_processed(current["id"], len(ids))
-        s, r = asc.call("PATCH", f"/v1/appScreenshotSets/{current['id']}/relationships/appScreenshots",
-                        {"data": [{"type": "appScreenshots", "id": i} for i in ids]})
-        if s not in (200, 204):
-            asc.die(f"{locale}: could not order the screenshots", r)
-        print("   ok, in file order")
+        for display_type, size, required in DISPLAY_TYPES:
+            sync_slot(locale, locs[locale], shot_sets, display_type, for_slot(rows, size), required, dry)
     if dry:
         print("\n(dry run — no changes made)")
 

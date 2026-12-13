@@ -6,7 +6,8 @@
 
 Masters are raw 1320×2868 captures from an iPhone Pro Max simulator (iOS 27.1), status bar at the real
 time so it matches the countdown's "Platí do"; the Lock Screen in dark appearance. Output: 1290×2796 PNGs
-for ASC's 6.7"/6.9" iPhone slot, in store order, uploaded by scripts/asc_screenshots.py.
+in store order; scripts/asc_screenshots.py uploads them to the 6.7" slot and, resized, to the
+required medium-display slot (1206×2622).
 Layout copied from beer-llama-ios/scripts/caption_screenshots.py. Needs Pillow.
 
 Order is the design (docs/listkomat/2026-12-12-app-store-listing-design.md in the apps hub): the first

@@ -93,7 +93,8 @@ every upload, must be unique) and `MARKETING_VERSION` (new user-facing version).
 **Store page (since 2.8):** name, subtitle and keywords live in `fastlane/metadata/<locale>/` (cs,
 en-US, en-GB) and go up with `asc_new_version.py`. Screenshots are not part of `release.sh`: after
 the version record exists, `python3 scripts/asc_screenshots.py --dry-run`, then without `--dry-run`
-(replaces the 6.7"/6.9" set per locale; en-GB reuses en-US). Recapturing them: the recipe in
+(fills the required medium-display slot, 1206×2622 resized in memory, and replaces the 6.7" set 2.7
+shipped with, or deletes it if ASC refuses that slot; en-GB reuses en-US). Recapturing them: the recipe in
 `scripts/caption_screenshots.py`, then `python3 scripts/caption_screenshots.py`.
 
 `docs/release-checklist.md` holds the human judgement around it. Two rules that
