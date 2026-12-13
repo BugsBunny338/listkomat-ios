@@ -63,8 +63,10 @@ class FakeSubmitASC:
                                       for i, st in self.subs.items()]}
             if "/reviewSubmissions/" in path and path.split("?")[0].endswith("/items"):
                 sid = path.split("/")[3]
-                return 200, {"data": [{"id": f"{sid}-item{n}", "relationships": {"appStoreVersion": {"data":
-                                       {"type": "appStoreVersions", "id": v} if v else None}}}
+                included = "include=appStoreVersion" in path     # real ASC: links only without include
+                return 200, {"data": [{"id": f"{sid}-item{n}", "relationships": {"appStoreVersion": (
+                                           {"data": {"type": "appStoreVersions", "id": v} if v else None}
+                                           if included else {"links": {"related": "…"}})}}
                                       for n, v in enumerate(self.items.get(sid, []))]}
             if path.endswith("/appStoreReviewDetail"):
                 return 200, {"data": None}
@@ -817,6 +819,18 @@ class NewVersionTests(unittest.TestCase):
         self.run_quiet(self.nv.set_version_copy, "v", self.META, False, {"cs", "en-GB"})
         posts = [w for w in self.writes() if w[0] == "POST"]
         self.assertEqual([p[2]["data"]["attributes"]["locale"] for p in posts], ["en-GB"])
+
+    def test_with_nothing_editable_the_live_pages_locales_gate_the_version(self):
+        seen = {}
+        self.nv.editable_app_info = lambda force: (None, None)
+        self.nv.live_page_locales = lambda: {"cs", "en-US"}
+        self.nv.set_version_copy = lambda ver_id, meta, dry, on_page: seen.update(on_page=on_page)
+        self.nv.find_version = lambda v: {"id": "v", "attributes": {"appStoreState": "PREPARE_FOR_SUBMISSION"}}
+        self.nv.marketing_version = lambda: "2.9"
+        self.nv.metadata = lambda: {"cs": {"whatsNew": "x"}}
+        with mock.patch.object(sys, "argv", ["asc_new_version.py"]):
+            self.run_quiet(self.nv.main)
+        self.assertEqual(seen["on_page"], {"cs", "en-US"})
 
     def test_phases_run_create_then_version_then_product_page(self):
         order = []

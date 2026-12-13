@@ -168,12 +168,16 @@ def _not_cancellable(r):
 
 
 def draft_versions(sid):
-    """Version ids of a submission's items (None for a non-version item)."""
-    s, r = call("GET", f"/v1/reviewSubmissions/{sid}/items?limit=50")
+    """Version ids of a submission's items; "unknown" for an item whose version ASC doesn't show
+    (a non-version item, or no link) — the caller treats that as "other items" and stops."""
+    s, r = call("GET", f"/v1/reviewSubmissions/{sid}/items?include=appStoreVersion&limit=50")
     if s != 200:
         die(f"could not read the items of submission {sid}", r)
-    return [((i.get("relationships") or {}).get("appStoreVersion") or {}).get("data", {}) and
-            i["relationships"]["appStoreVersion"]["data"]["id"] for i in r.get("data", [])]
+    out = []
+    for item in r.get("data", []):
+        data = ((item.get("relationships") or {}).get("appStoreVersion") or {}).get("data")
+        out.append(data["id"] if isinstance(data, dict) and data.get("id") else "unknown")
+    return out
 
 
 def open_submissions():

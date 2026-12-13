@@ -260,6 +260,19 @@ def editable_app_info(force):
     return info_id, {d["attributes"]["locale"]: (d["id"], d["attributes"]) for d in r.get("data", [])}
 
 
+def live_page_locales():
+    """Locales of the live (or newest) appInfo, read-only: what the product page has while
+    nothing is editable, so set_version_copy still adds those to a new version."""
+    s, r = asc.call("GET", f"/v1/apps/{asc.APP_ID}/appInfos?limit=10")
+    if s != 200 or not r.get("data"):
+        return None
+    info = r["data"][0]
+    s, r = asc.call("GET", f"/v1/appInfos/{info['id']}/appInfoLocalizations?limit=50&fields[appInfoLocalizations]=locale")
+    if s != 200:
+        return None
+    return {d["attributes"]["locale"] for d in r.get("data", [])}
+
+
 def create_product_page_locales(info_id, existing, meta, dry):
     """Phase 1: add the locales the product page lacks (ASC requires a name). -> locales on the page.
 
@@ -355,7 +368,7 @@ def main():
             sys.exit(2)
 
     info_id, existing = editable_app_info(force)
-    on_page = create_product_page_locales(info_id, existing, meta, dry) if info_id else None
+    on_page = create_product_page_locales(info_id, existing, meta, dry) if info_id else live_page_locales()
     set_version_copy(ver_id, meta, dry, on_page)
     refused = set_product_page_copy(existing, meta, dry) if info_id else []
     if refused:
