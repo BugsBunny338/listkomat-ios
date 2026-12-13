@@ -1,0 +1,24 @@
+Lístkomat 2.8 — what changed in this update: the App Store listing only.
+• New app name tail and subtitle, refreshed keywords, and new screenshots with
+  captions (Czech and English).
+• A new English (U.K.) localization of the store listing (same text as the
+  English (U.S.) one).
+There are NO code changes in the app since the approved 2.7; the build is the
+same app with a new version number.
+
+Purchase mechanism is UNCHANGED from previous approved versions: a ticket is
+bought by sending a carrier-billed premium SMS (price = ticket price), which
+requires a Czech SIM. A reviewer on a foreign SIM or without a SIM cannot
+complete a purchase — this is expected and not a bug. No in-app purchase applies
+(this is a real-world public-transport ticket billed by the carrier).
+
+The live map uses open, CC-BY-licensed public transit data (Prague: Operátor ICT /
+Golemio PID; Brno: data.Brno / KORDIS JMK), fetched via a small caching proxy that
+holds the data key. The map needs no account, no purchase, and no SIM — a reviewer
+can open any city's "Živá mapa" (Live map) to see it working.
+
+Every screenshot is a real capture of this build. The countdown and Lock Screen
+screenshots show a ticket after its confirmation SMS arrived; with a non-Czech
+device language or an App Store account outside Czechia, an orange "Nákup
+vyžaduje SIM kartu českého operátora" / "Buying requires a Czech operator's SIM"
+notice sits at the top of the ticket list. That is intended; the X dismisses it.
