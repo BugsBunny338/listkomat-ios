@@ -31,9 +31,11 @@ Apple (WAITING_FOR_REVIEW, IN_REVIEW, COMPLETING), that would pull a build out o
 review, so the script stops unless --resubmit is given (house rule: let a
 submitted build go through; ask Jiri first). A submission that is not with
 Apple (READY_FOR_REVIEW, or UNRESOLVED_ISSUES after a rejection) is replaced
-without the flag. A READY_FOR_REVIEW draft that ASC refuses to cancel ("Resource
+without the flag. An iOS READY_FOR_REVIEW draft that ASC refuses to cancel ("Resource
 is not in cancellable state" — empty drafts left behind, Lístkomat 2.8) is reused
-instead: the version becomes its item and that draft is submitted.
+instead, but only if it is empty or already holds this version (then the version
+isn't added again); a draft holding anything else stops the script, so nothing
+unrelated is ever submitted.
 
 The notes go in the App Store version's "App Review > Notes" field, the only
 reviewer-facing message channel the ASC API exposes (there is no API for the
@@ -155,6 +157,25 @@ def valid_build(version_string, build_number=None):
     die(f"no {wanted} of version {version_string} — wait for processing or upload one")
 
 
+def _not_cancellable(r):
+    """True when ASC's 409 says the submission's state forbids cancelling it."""
+    errors = r.get("errors") if isinstance(r, dict) else None
+    for e in errors or []:
+        if str(e.get("code", "")).startswith("STATE_ERROR") or \
+                "not in cancellable state" in str(e.get("detail", "")).lower():
+            return True
+    return False
+
+
+def draft_versions(sid):
+    """Version ids of a submission's items (None for a non-version item)."""
+    s, r = call("GET", f"/v1/reviewSubmissions/{sid}/items?limit=50")
+    if s != 200:
+        die(f"could not read the items of submission {sid}", r)
+    return [((i.get("relationships") or {}).get("appStoreVersion") or {}).get("data", {}) and
+            i["relationships"]["appStoreVersion"]["data"]["id"] for i in r.get("data", [])]
+
+
 def open_submissions():
     s, r = call("GET", f"/v1/apps/{APP_ID}/reviewSubmissions?limit=20")
     if s != 200:
@@ -273,7 +294,7 @@ def main():
 
     # 2. cancel any open submission so the version is free to add to a fresh one;
     #    an uncancellable READY_FOR_REVIEW draft is kept and reused instead
-    reuse, kept = None, set()
+    kept = []            # [(sid, [version ids of its items])], uncancellable iOS drafts
     for sub in opens:
         sid, state = sub["id"], sub["attributes"]["state"]
         print(f"-> canceling open submission {sid} ({state})")
@@ -281,14 +302,21 @@ def main():
                     {"data": {"type": "reviewSubmissions", "id": sid, "attributes": {"canceled": True}}})
         if s == 200:
             continue
-        code = ((r.get("errors") or [{}])[0]).get("code", "") if isinstance(r, dict) else ""
-        if state == "READY_FOR_REVIEW" and code == "STATE_ERROR.ENTITY_STATE_INVALID":
-            print("   not cancellable (a draft never sent to Apple) — keeping it"
-                  + ("" if reuse else ", the version goes into this one"))
-            reuse = reuse or sid
-            kept.add(sid)
+        if (state == "READY_FOR_REVIEW" and sub["attributes"].get("platform") == "IOS"
+                and s == 409 and _not_cancellable(r)):
+            versions = draft_versions(sid)
+            if any(v != ver_id for v in versions):
+                die(f"submission {sid} can't be cancelled and holds other items {versions}; "
+                    "clear it in App Store Connect, then re-run", r)
+            print(f"   not cancellable (a draft never sent to Apple) — keeping it "
+                  f"({'holds this version' if versions else 'empty'})")
+            kept.append((sid, versions))
             continue
         die(f"failed to cancel submission {sid}", r)
+    holding = [sid for sid, versions in kept if ver_id in versions]
+    reuse = holding[0] if holding else (kept[0][0] if kept else None)
+    item_present = bool(holding)
+    kept = {sid for sid, _ in kept}
     if len(kept) < len(opens):
         for i in range(24):
             still = [x for x in open_submissions() if x["id"] not in kept]
@@ -315,8 +343,8 @@ def main():
         print(f"   submission {sub_id}")
 
     # 4. add the version as an item (retry while a just-canceled sub releases it)
-    print("-> adding version as item")
-    for i in range(12):
+    print("-> adding version as item" + (" — already in the reused draft" if item_present else ""))
+    for i in range(0 if item_present else 12):
         s, r = call("POST", "/v1/reviewSubmissionItems",
                     {"data": {"type": "reviewSubmissionItems", "relationships": {
                         "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": sub_id}},
@@ -328,7 +356,8 @@ def main():
         print(f"   retry ({s} {code})")
         time.sleep(5)
     else:
-        die("failed to add version to submission", r)
+        if not item_present:
+            die("failed to add version to submission", r)
 
     # 5. submit
     print("-> submitting")

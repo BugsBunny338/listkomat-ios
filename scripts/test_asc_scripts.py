@@ -34,9 +34,12 @@ class FakeSubmitASC:
     """Answers asc_submit's calls: one version, one VALID build, the given open submissions."""
 
     def __init__(self, ver_state="PREPARE_FOR_SUBMISSION", subs=(), cancel_status=200, cancel_sticks=True,
-                 cancel_code="STATE_ERROR"):
+                 cancel_code="STATE_ERROR", cancel_detail="", items=None, platforms=None):
         self.ver_state = ver_state
         self.cancel_code = cancel_code
+        self.cancel_detail = cancel_detail
+        self.items = items or {}                  # {submission id: [version ids of its items]}
+        self.platforms = platforms or {}          # {submission id: platform}, default IOS
         self.subs = dict(subs)                    # {submission id: state}
         self.cancel_status = cancel_status
         self.cancel_sticks = cancel_sticks        # False: ASC accepts the cancel but the submission stays open
@@ -56,14 +59,21 @@ class FakeSubmitASC:
                 return 200, {"data": [{"id": "b1", "attributes": {"version": BUILD,
                                                                   "processingState": "VALID"}}]}
             if "/reviewSubmissions?" in path:
-                return 200, {"data": [{"id": i, "attributes": {"state": st}} for i, st in self.subs.items()]}
+                return 200, {"data": [{"id": i, "attributes": {"state": st, "platform": self.platforms.get(i, "IOS")}}
+                                      for i, st in self.subs.items()]}
+            if "/reviewSubmissions/" in path and path.split("?")[0].endswith("/items"):
+                sid = path.split("/")[3]
+                return 200, {"data": [{"id": f"{sid}-item{n}", "relationships": {"appStoreVersion": {"data":
+                                       {"type": "appStoreVersions", "id": v} if v else None}}}
+                                      for n, v in enumerate(self.items.get(sid, []))]}
             if path.endswith("/appStoreReviewDetail"):
                 return 200, {"data": None}
             raise AssertionError(f"unexpected GET {path}")
         attributes = (body or {}).get("data", {}).get("attributes", {})
         if method == "PATCH" and path.startswith("/v1/reviewSubmissions/") and attributes.get("canceled"):
             if self.cancel_status != 200:
-                return self.cancel_status, {"errors": [{"code": self.cancel_code}]}
+                return self.cancel_status, {"errors": [{"code": "OTHER"}, {"code": self.cancel_code,
+                                                                           "detail": self.cancel_detail}]}
             if self.cancel_sticks:
                 self.subs[path.rsplit("/", 1)[1]] = "CANCELED"
             return 200, {"data": {"attributes": {}}}
@@ -188,7 +198,7 @@ class SubmitTests(unittest.TestCase):
                 self.assertIn("/v1/reviewSubmissions/s1", [p for m, p, b in fake.writes])
 
     def test_a_refused_cancel_stops_before_a_new_submission(self):
-        fake = FakeSubmitASC(subs={"s1": "READY_FOR_REVIEW"}, cancel_status=409)
+        fake = FakeSubmitASC(subs={"s1": "READY_FOR_REVIEW"}, cancel_status=403, cancel_code="FORBIDDEN_ERROR")
         with self.assertRaises(SystemExit):
             self.run_main(fake)
         self.assertNotIn("/v1/reviewSubmissions", [p for m, p, b in fake.writes])
@@ -205,6 +215,30 @@ class SubmitTests(unittest.TestCase):
         self.assertEqual(item["data"]["relationships"]["reviewSubmission"]["data"]["id"], "d1")
         submit = [p for m, p, b in writes if (b or {}).get("data", {}).get("attributes", {}).get("submitted")]
         self.assertEqual(submit, ["/v1/reviewSubmissions/d1"])
+
+    def test_a_draft_already_holding_the_version_is_reused_without_adding_it(self):
+        fake = FakeSubmitASC(subs={"d1": "READY_FOR_REVIEW", "d2": "READY_FOR_REVIEW"}, cancel_status=409,
+                             cancel_code="STATE_ERROR", cancel_detail="Resource is not in cancellable state",
+                             items={"d2": ["v1"]})
+        self.assertIn("DONE", self.run_main(fake))
+        self.assertNotIn("/v1/reviewSubmissionItems", [p for m, p, b in fake.writes])
+        submit = [p for m, p, b in fake.writes if (b or {}).get("data", {}).get("attributes", {}).get("submitted")]
+        self.assertEqual(submit, ["/v1/reviewSubmissions/d2"])
+
+    def test_a_draft_holding_something_else_is_never_submitted(self):
+        fake = FakeSubmitASC(subs={"d1": "READY_FOR_REVIEW"}, cancel_status=409,
+                             cancel_code="STATE_ERROR.ENTITY_STATE_INVALID", items={"d1": [None]})
+        with self.assertRaises(SystemExit):
+            self.run_main(fake)
+        self.assertFalse([b for m, p, b in fake.writes
+                          if (b or {}).get("data", {}).get("attributes", {}).get("submitted")])
+
+    def test_a_non_ios_draft_is_not_reused(self):
+        fake = FakeSubmitASC(subs={"d1": "READY_FOR_REVIEW"}, cancel_status=409,
+                             cancel_code="STATE_ERROR.ENTITY_STATE_INVALID", platforms={"d1": "MAC_OS"})
+        with self.assertRaises(SystemExit):
+            self.run_main(fake)
+        self.assertNotIn("/v1/reviewSubmissionItems", [p for m, p, b in fake.writes])
 
     def test_an_uncancellable_submission_after_a_rejection_still_stops(self):
         fake = FakeSubmitASC(subs={"s1": "UNRESOLVED_ISSUES"}, cancel_status=409,
