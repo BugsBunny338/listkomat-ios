@@ -132,3 +132,8 @@ from 2016, archived privately at `BugsBunny338/listkomat-archive`.
   client-side, so older builds are unaffected.
 - **v2.2–2.8:** English localization (2.2), foreign-SIM guidance (2.4), nearest city from
   location (2.6), store listing rework (2.8).
+
+## Licence
+
+[MIT](LICENSE). The Alte Haas Grotesk font in `Listkomat/Resources/Fonts/` is freeware by Yann
+Le Coroller under its own terms ([AlteHaasGrotesk-LICENSE.txt](Listkomat/Resources/Fonts/AlteHaasGrotesk-LICENSE.txt)).
