@@ -637,12 +637,12 @@
         }
       }
     },
-    "Toto zařízení neumí posílat SMS (např. iPad bez SIM)." : {
+    "Toto zařízení neumí posílat SMS (např. Mac nebo iPad bez SIM)." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This device can't send SMS messages (e.g. an iPad without a SIM)."
+            "value" : "This device can't send SMS messages (e.g. a Mac, or an iPad without a SIM)."
           }
         }
       }

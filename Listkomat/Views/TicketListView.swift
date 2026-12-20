@@ -35,7 +35,7 @@ struct TicketListView: View {
         var message: LocalizedStringKey {
             switch self {
             case .deviceCannotSendSMS:
-                return "Toto zařízení neumí posílat SMS (např. iPad bez SIM)."
+                return "Toto zařízení neumí posílat SMS (např. Mac nebo iPad bez SIM)."
             case .sendFailed:
                 // `.failed` means the message never went out (no signal, tunnel,
                 // airplane mode) — NOT the roaming case, which reports `.sent`
