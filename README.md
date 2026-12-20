@@ -137,3 +137,6 @@ from 2016, archived privately at `BugsBunny338/listkomat-archive`.
 
 [MIT](LICENSE). The Alte Haas Grotesk font in `Listkomat/Resources/Fonts/` is freeware by Yann
 Le Coroller under its own terms ([AlteHaasGrotesk-LICENSE.txt](Listkomat/Resources/Fonts/AlteHaasGrotesk-LICENSE.txt)).
+
+The MIT licence covers the source code. The Lístkomat name, app icon and store artwork are not
+licensed for reuse: if you publish your own build, please give it a different name and icon.
