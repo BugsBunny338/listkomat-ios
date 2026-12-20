@@ -56,6 +56,10 @@ struct TicketListView: View {
     @State private var lastAlert: PurchaseAlert = .deviceCannotSendSMS
     /// Raised by the compose result, acted on once the compose sheet has gone.
     @State private var sendFailedAwaitingDismiss = false
+    /// The third sent ticket asks for an App Store rating (RatingPrompt), once
+    /// the compose sheet has gone: StoreKit can't present over a dismissing sheet.
+    @State private var ratingAwaitingDismiss = false
+    @Environment(\.requestReview) private var requestReview
     @State private var showingSimInfo = false
     /// nil until StoreKit answers; ForeignSimNotice treats that as "unknown", not "foreign".
     @State private var storefrontCountry: String?
@@ -152,11 +156,12 @@ struct TicketListView: View {
             // on a different ticket — which is a real premium-SMS charge.
             withAnimation(.easeInOut(duration: 0.25)) { storefrontCountry = resolved }
         }
-        .sheet(item: $pending, onDismiss: presentSendFailureIfNeeded) { ticket in
+        .sheet(item: $pending, onDismiss: composerDismissed) { ticket in
             MessageComposeView(recipient: city.smsNumber, body: ticket.code) { result in
                 pending = nil
                 if case .sent = result {
                     liveActivity.start(city: city, ticket: ticket, accent: accent)
+                    if RatingPrompt().recordSentTicket() { ratingAwaitingDismiss = true }
                 }
                 // A failed send is the one doomed purchase we *can* see — a
                 // silent failure here is what earns 1★ reviews (issue #15).
@@ -197,9 +202,15 @@ struct TicketListView: View {
         activeAlert = alert
     }
 
-    /// Show the send-failure alert once the compose sheet is actually gone.
-    private func presentSendFailureIfNeeded() {
+    /// Once the compose sheet is actually gone: the send-failure alert, or the
+    /// rating request (one result is `.failed`, the other `.sent`, never both).
+    private func composerDismissed() {
         onPurchaseSheet(false)
+        if ratingAwaitingDismiss {
+            ratingAwaitingDismiss = false
+            // Hop a turn of the main loop, as for the SIM sheet, so UIKit is idle.
+            Task { @MainActor in requestReview() }
+        }
         guard sendFailedAwaitingDismiss else { return }
         sendFailedAwaitingDismiss = false
         present(.sendFailed)
