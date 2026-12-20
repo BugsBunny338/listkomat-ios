@@ -1,48 +1,134 @@
-# Lístkomat
+<p align="center">
+  <img src="docs/readme/app-icon.png" width="112" height="112" alt="Lístkomat app icon">
+</p>
 
-A clean-slate native iOS rebuild of **Lístkomat** (originally "TicketBuyer"), a Czech app
-that lets you buy a city public-transport ticket by premium SMS — without remembering the
-phone number or the ticket code for your chosen duration.
+<h1 align="center">Lístkomat: SMS transit tickets</h1>
 
-The original (React Native, ~2016) is archived privately at `BugsBunny338/listkomat-archive`.
+<p align="center">
+  Buy a public-transport ticket in 10 Czech cities with one text message. Native iPhone app in SwiftUI.
+</p>
 
-- **v1:** SMS tickets, 10 Czech cities, polished SwiftUI (iOS 16.1+).
-- **v2:** live transit-vehicle map (Brno).
-- **v2.1:** live map for Prague too, via a small Cloudflare Worker proxy (`proxy/`).
+<p align="center">
+  <a href="https://apps.apple.com/app/l%C3%ADstkomat/id6780662652"><img src="docs/readme/app-store.svg" height="44" alt="Download on the App Store"></a>
+  &nbsp;
+  <a href="https://play.google.com/store/apps/details?id=cz.flipcom.listkomat&amp;hl=en"><img src="docs/readme/google-play.png" height="44" alt="Get it on Google Play"></a>
+</p>
 
-## Related repositories
+<p align="center">
+  <a href="https://bugsbunny338.github.io/listkomat-web/en/">Website (English)</a>
+  ·
+  <a href="https://bugsbunny338.github.io/listkomat-web/">Web (česky)</a>
+  ·
+  <a href="https://github.com/BugsBunny338/listkomat-android">Android app</a>
+</p>
 
-All under the **BugsBunny338** GitHub account. The `listkomat-*` prefix covers the
-current family, but the original app predates the rename — so this is the canonical map.
+<p align="center">
+  <img src="https://img.shields.io/badge/iOS-16.2%2B-black?logo=apple" alt="iOS 16.2+">
+  <img src="https://img.shields.io/badge/Swift-SwiftUI-F05138?logo=swift&amp;logoColor=white" alt="Swift, SwiftUI">
+  <a href="https://apps.apple.com/app/l%C3%ADstkomat/id6780662652"><img src="https://img.shields.io/itunes/v/6780662652?label=App%20Store" alt="Latest App Store version"></a>
+</p>
+
+<p align="center">
+  <img src="docs/readme/01-praha-list.jpg" width="190" alt="Ticket list for Prague: transit ticket in one text">
+  <img src="docs/readme/02-cities.jpg" width="190" alt="City picker: 10 Czech cities, one app">
+  <img src="docs/readme/03-lockscreen.jpg" width="190" alt="Ticket countdown on the Lock Screen">
+  <img src="docs/readme/04-map.jpg" width="190" alt="Live transit map of Prague">
+</p>
+
+## What it does
+
+Czech cities sell transit tickets by premium SMS: you text a code to a short number and the
+ticket comes back as a reply, billed by your mobile carrier. Lístkomat remembers the numbers and
+codes for you. Pick a city and a ticket, the app pre-fills the SMS, you press Send.
+
+- **10 cities:** Prague, Brno, Ostrava, Plzeň, Liberec, Olomouc, Ústí nad Labem, Hradec Králové,
+  České Budějovice, Pardubice. The nearest one is picked from your location, on the device.
+- **Ticket countdown** in a Live Activity on the Lock Screen and in the Dynamic Island.
+- **Live vehicle map** for Prague and Brno: trams, metro, buses, trolleybuses and trains.
+- **No account, no top-up, no data needed** to buy a ticket. Czech and English.
+
+A Czech SIM card is needed to buy tickets; anyone can look around.
+
+## How it's built
+
+- **SMS handoff, not automation.** The app opens the system message composer with the number and
+  code filled in, and you send it yourself. Apps can't send premium SMS on their own, and they
+  shouldn't.
+- **Catalog-driven.** Cities, prices and ticket codes come from
+  [listkomat-catalog](https://github.com/BugsBunny338/listkomat-catalog) (`tickets.json`):
+  remote (freshest) → on-disk cache (last good) → bundled copy (offline). A price change needs no
+  app release. The schema is a contract with the Android app, so changes are additive only.
+- **Validity starts at confirmation, not at send.** The carrier's confirmation SMS arrives a
+  minute or two after sending, so the countdown starts as pending and can be re-anchored with
+  *Confirm now* (`Shared/TicketTimeline.swift`, 120 s buffer).
+- **Live maps from open data.** Prague goes through a small Cloudflare Worker in [`proxy/`](proxy/)
+  that holds the Golemio (PID) API key, fetches vehicle positions every ~6 s, trims the payload
+  from ~717 KB to ~87 KB and serves one cached copy to every user. Brno streams straight from the
+  city's open GIS feed. Maps are MapKit.
+- **Privacy first.** No analytics, no ads, no tracking or third-party SDKs; the App Store label
+  is "Data Not Collected". Location only picks the nearest city and never leaves the phone. Crash
+  and performance data come from Xcode Organizer.
+- **Native on each platform.** This app is SwiftUI with ActivityKit; the
+  [Android app](https://github.com/BugsBunny338/listkomat-android) is Kotlin and Jetpack Compose.
+  They share the brand and the catalog, not the UI code.
+
+Lístkomat is a personal project by Jiří Zajíc. Most of the code is written by AI coding agents
+that he directs and reviews.
+
+## Development
+
+The Xcode project is generated by [XcodeGen](https://github.com/yonaskolb/XcodeGen) and
+gitignored; `project.yml` is the source of truth for targets, versions and build settings.
+
+```sh
+brew install xcodegen
+xcodegen generate
+xcodebuild -scheme Listkomat -destination 'generic/platform=iOS Simulator' build
+xcrun simctl list devices available | grep iPhone    # pick a simulator that exists
+xcodebuild -scheme Listkomat -destination 'platform=iOS Simulator,name=<iPhone>' test
+cd proxy && node --test                              # Worker unit tests, no network
+```
+
+- Targets: `Listkomat` (app), `ListkomatWidgets` (Live Activity), `ListkomatTests`; shared code
+  in `Shared/`. iOS 16.2 deployment target.
+- Releases: `scripts/release.sh` (preflight → version record → archive → upload → submit).
+  Store texts and release notes live in `fastlane/metadata/<locale>/` and are pushed by the
+  scripts, never typed into the App Store Connect web UI. `fastlane/` holds metadata and
+  screenshots only; there is no Fastfile.
+- Working notes for contributors and agents: [CLAUDE.md](CLAUDE.md).
+
+### Related repositories
+
+All under the **BugsBunny338** GitHub account. The `listkomat-*` prefix covers the current
+family, but the original app predates the rename, so this is the canonical map.
 
 | Repo | Visibility | Role |
 |------|-----------|------|
-| [`listkomat-ios`](https://github.com/BugsBunny338/listkomat-ios) | public | This repo — the current SwiftUI app. |
-| [`listkomat-catalog`](https://github.com/BugsBunny338/listkomat-catalog) | public | Remote ticket catalog (`tickets.json`) the app fetches at runtime. |
-| [`listkomat-web`](https://github.com/BugsBunny338/listkomat-web) | public | GitHub Pages site — App Store Support & Privacy Policy URLs. |
+| [`listkomat-ios`](https://github.com/BugsBunny338/listkomat-ios) | public | This repo: the SwiftUI app and the Prague proxy. |
+| [`listkomat-android`](https://github.com/BugsBunny338/listkomat-android) | public | The Kotlin/Compose Android app. |
+| [`listkomat-catalog`](https://github.com/BugsBunny338/listkomat-catalog) | public | Remote ticket catalog (`tickets.json`) both apps fetch at runtime. |
+| [`listkomat-web`](https://github.com/BugsBunny338/listkomat-web) | public | GitHub Pages site: landing page, support and privacy policy. |
 | `listkomat-archive` | private | Recovered archive of the 2016 React Native app, full git history. |
 | `listkomat` | private | 2018 iteration. |
-| `TicketBuyer` | private | The 2016 original — Lístkomat's first name. |
+| `TicketBuyer` | private | The 2016 original, Lístkomat's first name. |
 
-## Docs
+### Docs
 
 - [v1 design](docs/plans/2026-06-15-listkomat-revival-v1-design.md)
-- [Hardening & backend handover](docs/plans/2026-06-23-listkomat-hardening-backend-handover.md) — what's next
-- [Release checklist](docs/release-checklist.md) — habits around every App Store release (incl. Organizer observability)
+- [Hardening & backend handover](docs/plans/2026-06-23-listkomat-hardening-backend-handover.md)
+- [Prague live-map plan](docs/plans/2026-07-13-listkomat-prague-live-map-b1.md)
+- [Release checklist](docs/release-checklist.md): habits around every App Store release, incl.
+  Organizer observability
+- All design docs and plans: [docs/plans/](docs/plans/)
 
-## Status
+### History
 
-**Live on the App Store — v2.0.1.** SMS tickets across 10 cities, theme-able UI,
-Live Activity with a validity buffer (pending → active, *Potvrdit nyní*), and a
-Brno live-vehicle map.
+A clean-slate native rebuild of **Lístkomat** (first called "TicketBuyer"), a React Native app
+from 2016, archived privately at `BugsBunny338/listkomat-archive`.
 
-**v2.1 — in submission.** Adds the **Prague live map** (trams, metro, buses, trains,
-trolleybuses) via a Cloudflare Worker proxy (`proxy/`) over Golemio/PID open data.
-Prague is gated client-side, so older builds are unaffected. See the
-[Prague live-map plan](docs/plans/2026-07-13-listkomat-prague-live-map-b1.md).
-
-Observability is handled by Xcode Organizer as a post-release habit (no code, no
-third-party SDKs — see the [release checklist](docs/release-checklist.md)). The
-locked-screen Live Activity flip is already solved client-side (staleDate); B2
-off-device diagnostics remains deferred. See the
-[hardening & backend handover](docs/plans/2026-06-23-listkomat-hardening-backend-handover.md).
+- **v1:** SMS tickets in 10 Czech cities, SwiftUI, themes.
+- **v2:** live vehicle map for Brno; Live Activity with a validity buffer.
+- **v2.1:** live map for Prague too, via the Cloudflare Worker proxy (`proxy/`). Prague is gated
+  client-side, so older builds are unaffected.
+- **v2.2–2.8:** English localization (2.2), foreign-SIM guidance (2.4), nearest city from
+  location (2.6), store listing rework (2.8).
